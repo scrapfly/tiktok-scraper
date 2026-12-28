@@ -1,63 +1,57 @@
-"""
-This example run script shows how to run the TikTok.com scraper defined in ./tiktok.py
-It scrapes product data and saves it to ./results/
+"""Run one scraper function with named arguments supplied as JSON."""
 
-To run this script set the env variable $SCRAPFLY_KEY with your scrapfly API key:
-$ export $SCRAPFLY_KEY="your key from https://scrapfly.io/dashboard"
-"""
+import argparse
 import asyncio
 import json
-from pathlib import Path
-import tiktok
+import os
+import sys
+from contextlib import redirect_stdout
+from datetime import date
+from decimal import Decimal
+from uuid import uuid4
 
-output = Path(__file__).parent / "results"
-output.mkdir(exist_ok=True)
-
-
-async def run():
-    # enable scrapfly cache
-    tiktok.BASE_CONFIG["cache"] = False
-    tiktok.BASE_CONFIG["debug"] = True
-
-    print("running TikTok scrape and saving results to ./results directory")
-
-    posts_data = await tiktok.scrape_posts(
-        urls=[
-            "https://www.tiktok.com/@oddanimalspecimens/video/7198206283571285294"
-        ]
-    )
-    with open(output.joinpath("posts.json"), "w", encoding="utf-8") as file:
-        json.dump(posts_data, file, indent=2, ensure_ascii=False)
-
-    commnets_data = await tiktok.scrape_comments(
-        # the post/video URL containing the comments
-        post_url='https://www.tiktok.com/@oddanimalspecimens/video/7198206283571285294',
-    )
-    with open(output.joinpath("comments.json"), "w", encoding="utf-8") as file:
-        json.dump(commnets_data, file, indent=2, ensure_ascii=False)
-
-    profiles_data = await tiktok.scrape_profiles(
-        urls=[
-            "https://www.tiktok.com/@oddanimalspecimens"
-        ]
-    )
-    with open(output.joinpath("profiles.json"), "w", encoding="utf-8") as file:
-        json.dump(profiles_data, file, indent=2, ensure_ascii=False)
-
-    search_data = await tiktok.scrape_search(keyword="whales")
-    # the search scraper scrolls the search page to load results dynamically
-    # it will scroll up to 15 times (configurable in the js scroll code)
-    # the results are extracted from XHR calls captured during scrolling
-    with open(output.joinpath("search.json"), "w", encoding="utf-8") as file:
-        json.dump(search_data, file, indent=2, ensure_ascii=False)
+from preview import Example
 
 
-    channel_data = await tiktok.scrape_channel(
-        url="https://www.tiktok.com/@oddanimalspecimens"
-    )
-    with open(output.joinpath("channel.json"), "w", encoding="utf-8") as file:
-        json.dump(channel_data, file, indent=2, ensure_ascii=False)    
+class Scraper:
+    @staticmethod
+    def encode(value):
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, Decimal):
+            return str(value)
+        raise TypeError(f"Unsupported output type: {type(value).__name__}")
+
+    @staticmethod
+    async def run(name: str, inputs: dict):
+        import tiktok as scraper
+
+        scraper.BASE_CONFIG.update(tags=["tiktok-scraper"], correlation_id=f"example-{uuid4().hex}")
+        if name == "scrape_channel":
+            return await scraper.scrape_channel(**inputs)
+        if name == "scrape_comments":
+            return await scraper.scrape_comments(**inputs)
+        if name == "scrape_posts":
+            return await scraper.scrape_posts(**inputs)
+        if name == "scrape_profiles":
+            return await scraper.scrape_profiles(**inputs)
+        if name == "scrape_search":
+            return await scraper.scrape_search(**inputs)
+        raise ValueError(f"Unknown function: {name}")
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("function", choices=Example.describe())
+    parser.add_argument("inputs", help="JSON object with the function's named arguments")
+    args = parser.parse_args()
+    try:
+        values = json.loads(args.inputs)
+        Example.validate(args.function, values)
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    if not os.getenv("SCRAPFLY_KEY"):
+        parser.error("Set SCRAPFLY_KEY in your environment")
+    with redirect_stdout(sys.stderr):
+        result = asyncio.run(Scraper.run(args.function, values))
+    print(json.dumps(result, default=Scraper.encode, indent=2, ensure_ascii=False))

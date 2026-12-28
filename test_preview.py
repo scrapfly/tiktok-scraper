@@ -1,19 +1,73 @@
 import ast
+import asyncio
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from preview import Example
+from run import Scraper
 
 
-class TestExample(unittest.TestCase):
-    def test_runner_contract(self):
-        self.assertEqual(Example.describe(), {'scrape_posts': {'async': True, 'parameters': ['urls']}, 'scrape_comments': {'async': True, 'parameters': ['post_url']}, 'scrape_profiles': {'async': True, 'parameters': ['urls']}, 'scrape_search': {'async': True, 'parameters': ['keyword']}, 'scrape_channel': {'async': True, 'parameters': ['url']}})
+class TestExample(unittest.IsolatedAsyncioTestCase):
+    def test_contract(self):
+        self.assertEqual(Example.describe(), {'scrape_channel': {'async': True,
+                    'extra_keywords': False,
+                    'optional': [],
+                    'required': ['url']},
+ 'scrape_comments': {'async': True,
+                     'extra_keywords': False,
+                     'optional': [],
+                     'required': ['post_url']},
+ 'scrape_posts': {'async': True,
+                  'extra_keywords': False,
+                  'optional': [],
+                  'required': ['urls']},
+ 'scrape_profiles': {'async': True,
+                     'extra_keywords': False,
+                     'optional': [],
+                     'required': ['urls']},
+ 'scrape_search': {'async': True,
+                   'extra_keywords': False,
+                   'optional': [],
+                   'required': ['keyword']}})
 
-    def test_missing_parameter(self):
-        args = ast.parse("def fetch(url, *, language): pass").body[0].args
-        call = ast.parse("fetch('sample')").body[0].value
-        with self.assertRaises(TypeError):
-            Example.bind(args, call)
     def test_async_contract(self):
         regular = ast.parse("def fetch(url): pass").body[0]
         coroutine = ast.parse("async def fetch(url): pass").body[0]
         self.assertNotEqual(Example.signature(regular), Example.signature(coroutine))
+
+    @staticmethod
+    def synchronous_call(**inputs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return []
+        raise AssertionError("Synchronous code needs a separate thread")
+
+    async def test_dispatch(self):
+        for name, fields in Example.describe().items():
+            with self.subTest(name=name):
+                method = AsyncMock(return_value=[]) if fields["async"] else Mock(side_effect=self.synchronous_call)
+                module = SimpleNamespace(BASE_CONFIG={}, **{name: method})
+                inputs = dict.fromkeys(fields["required"], "sample")
+                arguments = Example.definitions()[name].args
+                for arg in arguments.args + arguments.kwonlyargs:
+                    hint = ast.unparse(arg.annotation) if arg.annotation else ""
+                    if hint in ("int", "Optional[int]") or arg.arg in ("max_pages", "max_scrape_pages"):
+                        inputs[arg.arg] = 1
+                    if hint in ("bool", "Optional[bool]") or arg.arg == "scrape_all_pages":
+                        inputs[arg.arg] = False
+                Example.validate(name, inputs)
+                for key, value in inputs.items():
+                    if type(value) in (bool, int):
+                        with self.assertRaises(TypeError):
+                            Example.validate(name, {**inputs, key: str(value)})
+                if fields["required"]:
+                    with self.assertRaises(TypeError):
+                        Example.validate(name, {})
+                if not fields["extra_keywords"]:
+                    with self.assertRaises(TypeError):
+                        Example.validate(name, {**inputs, "unknown_input": 1})
+                with patch.dict("sys.modules", {Example.MODULE: module}):
+                    self.assertEqual(await Scraper.run(name, inputs), [])
+                method.assert_called_once_with(**inputs)
